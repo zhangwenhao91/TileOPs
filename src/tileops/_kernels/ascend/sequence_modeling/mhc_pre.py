@@ -173,12 +173,14 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
             cores = next(k for k in range(min(splits, 28), 0, -1) if splits % k == 0)
             self._fused_shapes = (splits, b, c)
             self._skip_padding = (b, c) == (4, 2560) and os.getenv("TILEOPS_MHC_PRE_SKIP_PADDING") == "1"
+            self._valid_row_stores = (b, c) == (4, 2560) and os.getenv("TILEOPS_MHC_PRE_VALID_ROW_STORES") == "1"
             self._simd_reduce = os.getenv("TILEOPS_MHC_SIMD_PRE_REDUCE") == "1"
             kernel = _mhc_fused.project_cube_fused.compile(
                 batch=b, hidden=c, cores=cores,
                 repeat=call.sinkhorn_repeat, eps=call.sinkhorn_eps, alpha_pre=call.alpha_pre,
                 alpha_post=call.alpha_post, alpha_res=call.alpha_res,
                 simd_reduce=self._simd_reduce, chunk=self._projection_chunk, skip_padding=self._skip_padding,
+                valid_row_stores=self._valid_row_stores,
             )
             self._fused = _mhc_fused.export_launcher(kernel, call.device)
             self._allocate_fused = None

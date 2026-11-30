@@ -86,6 +86,7 @@ def project_cube_fused(
     batch: int, hidden: int, cores: int,
     repeat: int, eps: float, alpha_pre: float, alpha_post: float, alpha_res: float,
     simd_reduce: bool = False, chunk: int = 256, skip_padding: bool = False,
+    valid_row_stores: bool = False,
 ):
     width, tile = hidden * 4, hidden
     splits = width // chunk
@@ -172,7 +173,11 @@ def project_cube_fused(
             # Both Vector halves publish their rows to the same Cube L1 tile.
             T.dual_copy(nz_ub[0:half, 0:chunk], a_l1)
             if step < jobs // cores - 1:
-                T.copy(squares_ub, squares[part, vector_m:vector_m + half, 0:8])
+                if valid_row_stores:
+                    if side == 0:
+                        T.copy(squares_ub[:batch, :], squares[part, 0:batch, 0:8])
+                else:
+                    T.copy(squares_ub, squares[part, vector_m:vector_m + half, 0:8])
             if chunk == mad_k:
                 T.copy(a_l1, a_l0)
                 T.copy(b_l1, b_l0, transpose=True)
@@ -186,7 +191,11 @@ def project_cube_fused(
             # Move the Cube result to Vector so both workspaces are published by MTE3.
             T.dual_copy(acc, raw_ub, unit_flag_ctrl=0)
             if step < jobs // cores - 1:
-                T.copy(raw_ub, partial[part, vector_m:vector_m + half, 0:cols])
+                if valid_row_stores:
+                    if side == 0:
+                        T.copy(raw_ub[:batch, :], partial[part, 0:batch, 0:cols])
+                else:
+                    T.copy(raw_ub, partial[part, vector_m:vector_m + half, 0:cols])
 
         # Every Vector half participates, including halves with no coefficient work.
         last_job = (jobs // cores - 1) * cores + core
@@ -195,8 +204,13 @@ def project_cube_fused(
         with T.PerCoreTask():
             # Anchor publication to the final workspace stores.
             with T.Task():
-                T.copy(raw_ub, partial[last_part, last_row:last_row + half, 0:cols])
-                T.copy(squares_ub, squares[last_part, last_row:last_row + half, 0:8])
+                if valid_row_stores:
+                    if side == 0:
+                        T.copy(raw_ub[:batch, :], partial[last_part, 0:batch, 0:cols])
+                        T.copy(squares_ub[:batch, :], squares[last_part, 0:batch, 0:8])
+                else:
+                    T.copy(raw_ub, partial[last_part, last_row:last_row + half, 0:cols])
+                    T.copy(squares_ub, squares[last_part, last_row:last_row + half, 0:8])
             T.ascend_sync_inter_arrive("PIPE_MTE3", 1)
             T.ascend_sync_inter_wait("PIPE_MTE3", 1)
             _drain = T.call_extern("int32", "MHC_SYNC", T.ascend_pipe_barrier("PIPE_MTE3"))
