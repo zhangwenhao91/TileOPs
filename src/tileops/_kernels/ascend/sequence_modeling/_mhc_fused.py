@@ -85,7 +85,7 @@ def project_cube_fused(
     x, phi, partial, squares, partial_read, squares_read, bias, h_post, x_res, x_layer, *,
     batch: int, hidden: int, cores: int,
     repeat: int, eps: float, alpha_pre: float, alpha_post: float, alpha_res: float,
-    simd_reduce: bool = False, chunk: int = 256,
+    simd_reduce: bool = False, chunk: int = 256, skip_padding: bool = False,
 ):
     width, tile = hidden * 4, hidden
     splits = width // chunk
@@ -149,7 +149,8 @@ def project_cube_fused(
                 eight = S.pset(32, "PAT_VL8")
                 zero = S.vdup(T.float32(0), T.float32, full)
                 nz_stride = T.int32((half + 1) << 16)
-                for row in T.serial(half):
+                valid_rows = T.min(T.max(batch - vector_m, 0), half) if skip_padding else half
+                for row in T.serial(valid_rows):
                     squared = S.alloc_local((1,), T.float32)
                     squared[0] = zero
                     for col_tile in T.unroll(chunk // 64, explicit=True):
@@ -160,6 +161,14 @@ def project_cube_fused(
                         S.vmula(squared[0], values, values, full)
                     total = S.vcadd(squared[0], full)
                     S.vsts(squares_ub[row, 0], S.vsel(total, zero, first), eight)
+                if skip_padding:
+                    for row_index in T.serial(half - valid_rows):
+                        row = valid_rows + row_index
+                        for col_tile in T.unroll(chunk // 64, explicit=True):
+                            col = col_tile * 64
+                            ptr = S.make_ubuf_ptr(T.access_ptr(nz_ub[row, col], "w", 1, 64), "float32")
+                            S.vsstb(zero, ptr, nz_stride, full)
+                        S.vsts(squares_ub[row, 0], zero, eight)
             # Both Vector halves publish their rows to the same Cube L1 tile.
             T.dual_copy(nz_ub[0:half, 0:chunk], a_l1)
             if step < jobs // cores - 1:
