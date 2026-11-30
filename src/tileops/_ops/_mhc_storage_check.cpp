@@ -1,9 +1,11 @@
 #include <ATen/core/Tensor.h>
+#include <ATen/ops/empty.h>
 #include <torch/csrc/utils/pybind.h>
 
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <tuple>
 
 namespace py = pybind11;
 
@@ -83,9 +85,24 @@ py::object input_keys(const py::tuple& inputs, const py::type& tensor_type,
     return keys;
 }
 
+py::cpp_function bind_pre_allocator(const at::Tensor& sample, int64_t splits,
+                                    int64_t batch, int64_t hidden) {
+    const auto bf16 = sample.options().dtype(at::kBFloat16);
+    const auto fp32 = sample.options().dtype(at::kFloat);
+    return py::cpp_function([=]() {
+        return std::make_tuple(
+            at::empty({splits, 16, 32}, fp32),
+            at::empty({splits, 16, 8}, fp32),
+            at::empty({batch, 4, hidden}, bf16),
+            at::empty({batch, hidden}, bf16),
+            at::empty({batch, 4}, fp32));
+    }, py::call_guard<py::gil_scoped_release>());
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("independent_storage", &independent_storage);
     module.def("input_keys", &input_keys);
+    module.def("bind_pre_allocator", &bind_pre_allocator);
 }

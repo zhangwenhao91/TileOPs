@@ -2,6 +2,7 @@
 
 import functools
 import math
+import os
 
 import tilelang
 import tilelang.ascend.language as T
@@ -173,6 +174,12 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
                 alpha_post=call.alpha_post, alpha_res=call.alpha_res,
             )
             self._fused = _mhc_fused.export_launcher(kernel, call.device)
+            self._allocate_fused = None
+            if os.getenv("TILEOPS_MHC_CPP_PRE_ALLOCATOR") == "1":
+                from tileops._ops._signature_codegen import _mhc_native_checks
+
+                sample = torch.empty(0, dtype=torch.bfloat16, device=call.device)
+                self._allocate_fused = _mhc_native_checks().bind_pre_allocator(sample, splits, b, c)
             return
         if not b:
             return
@@ -197,12 +204,15 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
                 b.new_empty((0, self.call.n_expand)),
             )
         if self._fused is not None:
-            splits, batch, hidden = self._fused_shapes
-            partial = b.new_empty((splits, 16, 32))
-            squares = b.new_empty((splits, 16, 8))
-            residual = x.new_empty((batch, 4, hidden))
-            layer = x.new_empty((batch, hidden))
-            post = b.new_empty((batch, 4))
+            if self._allocate_fused is not None:
+                partial, squares, residual, layer, post = self._allocate_fused()
+            else:
+                splits, batch, hidden = self._fused_shapes
+                partial = b.new_empty((splits, 16, 32))
+                squares = b.new_empty((splits, 16, 8))
+                residual = x.new_empty((batch, 4, hidden))
+                layer = x.new_empty((batch, hidden))
+                post = b.new_empty((batch, 4))
             self._fused(x, phi, partial, squares, partial, squares, b, post, residual, layer)
             return residual.view_as(x), layer, post
         partial = self.project(phi, x)
