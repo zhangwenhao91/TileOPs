@@ -1252,6 +1252,7 @@ class _SignaturePlan:
 
 
 _MHC_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_NATIVE_STORAGE_CHECK") == "1"
+_MHC_POST_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_POST_NATIVE_STORAGE_CHECK") == "1"
 
 
 @functools.cache
@@ -1333,9 +1334,14 @@ class ResultCheck:
                 and result.dtype is dtype
                 and (self.device is None or result.device == self.device)
                 and (not contiguous or result.is_contiguous())
-                and self._apart(slot, result, inputs)
             ):
-                return
+                if _MHC_POST_NATIVE_STORAGE_CHECK and self.name == "MHCPostFwdOp":
+                    if not torch.compiler.is_compiling() and _mhc_storage_checker()(
+                        inputs, (result,), torch.Tensor
+                    ):
+                        return
+                elif self._apart(slot, result, inputs):
+                    return
         if (
             self.fresh_tuple and not writes and type(result) is tuple
             and len(result) == len(self.fresh_tuple) and self._check_fresh_tuple(result, inputs)

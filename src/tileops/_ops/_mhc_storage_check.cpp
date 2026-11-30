@@ -17,11 +17,12 @@ struct Extent {
 
 bool independent_storage(const py::tuple& inputs, const py::tuple& outputs,
                          const py::type& tensor_type) {
-    if (inputs.size() != 3 || outputs.size() != 3) {
+    const auto output_count = outputs.size();
+    if (inputs.size() != 3 || (output_count != 1 && output_count != 3)) {
         return false;
     }
     std::array<Extent, 6> extents;
-    for (std::size_t i = 0; i < extents.size(); ++i) {
+    for (std::size_t i = 0; i < 3 + output_count; ++i) {
         py::handle item = i < 3 ? inputs[i] : outputs[i - 3];
         if (reinterpret_cast<PyObject*>(Py_TYPE(item.ptr())) != tensor_type.ptr()) {
             return false;
