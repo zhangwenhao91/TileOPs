@@ -16,8 +16,10 @@ import abc
 import ast
 import copy
 import enum
+import functools
 import inspect
 import itertools
+import os
 import string
 import threading
 from collections.abc import Mapping
@@ -1249,6 +1251,24 @@ class _SignaturePlan:
         return fn
 
 
+_MHC_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_NATIVE_STORAGE_CHECK") == "1"
+
+
+@functools.cache
+def _mhc_storage_checker():
+    from pathlib import Path
+
+    from torch.utils.cpp_extension import load
+
+    module = load(
+        name="tileops_mhc_storage_check",
+        sources=[str(Path(__file__).with_name("_mhc_storage_check.cpp"))],
+        extra_cflags=["-O2", "-g0"],
+        with_cuda=False,
+    )
+    return module.independent_storage
+
+
 class ResultCheck:
     """What one checked call's implementation must return, settled once from the call.
 
@@ -1333,6 +1353,17 @@ class ResultCheck:
         """
         if torch.compiler.is_compiling():
             return False
+        if _MHC_NATIVE_STORAGE_CHECK and self.name == "MHCPreFwdOp":
+            for tensor, (shape, dtype, contiguous) in zip(result, self.fresh_tuple, strict=True):
+                if (
+                    type(tensor) is not torch.Tensor
+                    or tensor.shape != shape
+                    or tensor.dtype is not dtype
+                    or (self.device is not None and tensor.device != self.device)
+                    or (contiguous and not tensor.is_contiguous())
+                ):
+                    return False
+            return _mhc_storage_checker()(inputs, result, torch.Tensor)
         extents = []
         for tensor in inputs:
             if tensor is None:
