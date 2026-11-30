@@ -1252,7 +1252,7 @@ class ResultCheck:
     # What one output slot must hold.
     _ABSENT, _OUT, _ALIAS, _FRESH = 0, 1, 2, 3
 
-    __slots__ = ("name", "slots", "multiple", "device", "held", "single")
+    __slots__ = ("name", "slots", "multiple", "device", "held", "single", "fresh_tuple")
 
     def __init__(self, sig: Signature, call: SignatureCall):
         """Settle the slots of *sig*'s outputs at the effect branch *call* took."""
@@ -1279,6 +1279,11 @@ class ResultCheck:
         # `(name, shape, dtype, contiguous)`.
         fresh = len(slots) == 1 and slots[0][1] == self._FRESH and not self.held
         self.single = (slots[0][0], *slots[0][3:]) if fresh else None
+        self.fresh_tuple = (
+            tuple(slot[3:] for slot in slots)
+            if self.multiple and not self.held and all(slot[1] == self._FRESH for slot in slots)
+            else ()
+        )
 
     def __call__(self, result, inputs: tuple, writes: dict, op) -> None:
         """Check *result*, what the implementation returned for *inputs* in signature order
@@ -1302,9 +1307,53 @@ class ResultCheck:
                 and self._apart(slot, result, inputs)
             ):
                 return
+        if (
+            self.fresh_tuple and not writes and type(result) is tuple
+            and len(result) == len(self.fresh_tuple) and self._check_fresh_tuple(result, inputs)
+        ):
+            return
         self._check(result, inputs, writes, op)
         held = tuple(getattr(op, name, None) for name in self.held)
         _check_no_alias(self.name, self._fresh(result), (*inputs, *writes.values(), *held))
+
+    def _check_fresh_tuple(self, result: tuple, inputs: tuple) -> bool:
+        """Validate an ordinary eager tuple in one pass over distinct storages.
+
+        Fall back to the general checker for special tensors or any failed check,
+        so it still reports the original error and handles empty aliases.
+        """
+        if torch.compiler.is_compiling():
+            return False
+        extents = []
+        for tensor in inputs:
+            if tensor is None:
+                continue
+            if type(tensor) is not torch.Tensor or tensor.layout is not torch.strided:
+                return False
+            extent = _extent(tensor)
+            if extent is None or not extent[1] or extent[2] <= extent[1]:
+                return False
+            extents.append(extent)
+        device = self.device
+        for tensor, (shape, dtype, contiguous) in zip(result, self.fresh_tuple, strict=True):
+            if (
+                type(tensor) is not torch.Tensor
+                or tensor.layout is not torch.strided
+                or tensor.shape != shape
+                or tensor.dtype is not dtype
+                or (device is not None and tensor.device != device)
+                or (contiguous and not tensor.is_contiguous())
+            ):
+                return False
+            extent = _extent(tensor)
+            if extent is None or not extent[1] or extent[2] <= extent[1]:
+                return False
+            owner, start, end = extent
+            for other_device, other_start, other_end in extents:
+                if owner == other_device and start < other_end and other_start < end:
+                    return False
+            extents.append(extent)
+        return True
 
     def _apart(self, slot: str, result: torch.Tensor, inputs: tuple) -> bool:
         """Whether the storage check of *result*, the one fresh output, is settled: True once
