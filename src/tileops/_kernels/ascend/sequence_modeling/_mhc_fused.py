@@ -203,12 +203,13 @@ def project_cube_fused(
         last_row = last_job % row_tiles * rows + side * half
         with T.PerCoreTask():
             # Anchor publication to the final workspace stores.
-            with T.Task():
-                if valid_row_stores:
-                    if side == 0:
+            if valid_row_stores:
+                if side == 0:
+                    with T.Task():
                         T.copy(raw_ub[:batch, :], partial[last_part, 0:batch, 0:cols])
                         T.copy(squares_ub[:batch, :], squares[last_part, 0:batch, 0:8])
-                else:
+            else:
+                with T.Task():
                     T.copy(raw_ub, partial[last_part, last_row:last_row + half, 0:cols])
                     T.copy(squares_ub, squares[last_part, last_row:last_row + half, 0:8])
             T.ascend_sync_inter_arrive("PIPE_MTE3", 1)
