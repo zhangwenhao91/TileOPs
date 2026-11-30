@@ -128,18 +128,35 @@ py::object input_keys(const py::tuple& inputs, const py::type& tensor_type,
     return keys;
 }
 
+auto allocate_pre(const at::TensorOptions& bf16, const at::TensorOptions& fp32,
+                  int64_t splits, int64_t batch, int64_t hidden) {
+    return std::make_tuple(
+        at::empty({splits, 16, 32}, fp32),
+        at::empty({splits, 16, 8}, fp32),
+        at::empty({batch, 4, hidden}, bf16),
+        at::empty({batch, hidden}, bf16),
+        at::empty({batch, 4}, fp32));
+}
+
 py::cpp_function bind_pre_allocator(const at::Tensor& sample, int64_t splits,
                                     int64_t batch, int64_t hidden) {
     const auto bf16 = sample.options().dtype(at::kBFloat16);
     const auto fp32 = sample.options().dtype(at::kFloat);
     return py::cpp_function([=]() {
-        return std::make_tuple(
-            at::empty({splits, 16, 32}, fp32),
-            at::empty({splits, 16, 8}, fp32),
-            at::empty({batch, 4, hidden}, bf16),
-            at::empty({batch, hidden}, bf16),
-            at::empty({batch, 4}, fp32));
+        return allocate_pre(bf16, fp32, splits, batch, hidden);
     }, py::call_guard<py::gil_scoped_release>());
+}
+
+py::cpp_function bind_pre_runner(py::object launch, int64_t splits, int64_t batch, int64_t hidden) {
+    return py::cpp_function([launch = std::move(launch), splits, batch, hidden](
+                                const at::Tensor& phi, const at::Tensor& x, const at::Tensor& bias) {
+        auto [partial, squares, residual, layer, weights] = [&]() {
+            py::gil_scoped_release release;
+            return allocate_pre(x.options(), bias.options(), splits, batch, hidden);
+        }();
+        launch(x, phi, partial, squares, partial, squares, bias, weights, residual, layer);
+        return std::make_tuple(residual.view(x.sizes()), layer, weights);
+    });
 }
 
 py::cpp_function bind_post_runner(py::object launch, int64_t batch, int64_t hidden) {
@@ -161,5 +178,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("bind_result_checker", &bind_result_checker);
     module.def("input_keys", &input_keys);
     module.def("bind_pre_allocator", &bind_pre_allocator);
+    module.def("bind_pre_runner", &bind_pre_runner);
     module.def("bind_post_runner", &bind_post_runner);
 }

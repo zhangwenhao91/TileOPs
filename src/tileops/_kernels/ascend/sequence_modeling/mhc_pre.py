@@ -164,6 +164,7 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
         b, n, c = call.batch, call.n_expand, call.c_x
         self.call = call
         self._fused = None
+        self._run_fused = None
         if n == 4 and (b, c) in _mhc_fused.MANIFEST_SHAPES and call.dtype == torch.bfloat16:
             splits = c * 4 // 256
             cores = next(k for k in range(min(splits, 28), 0, -1) if splits % k == 0)
@@ -175,7 +176,11 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
             )
             self._fused = _mhc_fused.export_launcher(kernel, call.device)
             self._allocate_fused = None
-            if os.getenv("TILEOPS_MHC_CPP_PRE_ALLOCATOR") == "1":
+            if os.getenv("TILEOPS_MHC_CPP_PRE_RUNNER") == "1":
+                from tileops._ops._signature_codegen import _mhc_native_checks
+
+                self._run_fused = _mhc_native_checks().bind_pre_runner(self._fused, splits, b, c)
+            elif os.getenv("TILEOPS_MHC_CPP_PRE_ALLOCATOR") == "1":
                 from tileops._ops._signature_codegen import _mhc_native_checks
 
                 sample = torch.empty(0, dtype=torch.bfloat16, device=call.device)
@@ -203,6 +208,8 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
                 x.new_empty((0, self.call.c_x)),
                 b.new_empty((0, self.call.n_expand)),
             )
+        if self._run_fused is not None:
+            return self._run_fused(phi, x, b)
         if self._fused is not None:
             if self._allocate_fused is not None:
                 partial, squares, residual, layer, post = self._allocate_fused()
