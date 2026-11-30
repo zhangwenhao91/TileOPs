@@ -71,24 +71,26 @@ class MHCPreFwdOp(Op):
         Returns:
             ``x_res``, ``x_layer``, ``h_post``, as the manifest declares.
         """
-        n_expand = math.isqrt(phi.shape[1] + 1) - 1
-        batch, c_x = x.shape[0], x.shape[1] // n_expand
         phi, x, b = phi.contiguous(), x.contiguous(), b.contiguous()
-        kernel = self.kernel_for(
-            "mhc_pre",
-            lambda: MHCPreCall(
-                batch=batch,
-                n_expand=n_expand,
-                c_x=c_x,
-                dtype=x.dtype,
-                alpha_pre=self.alpha_pre,
-                alpha_post=self.alpha_post,
-                alpha_res=self.alpha_res,
-                sinkhorn_repeat=self.sinkhorn_repeat,
-                sinkhorn_eps=self.sinkhorn_eps,
-                device=x.device,
-            ),
-        )
+        kernel = self._cached_single_kernel("mhc_pre") if type(self) is MHCPreFwdOp else None
+        if kernel is None:
+            n_expand = math.isqrt(phi.shape[1] + 1) - 1
+            batch, c_x = x.shape[0], x.shape[1] // n_expand
+            kernel = self.kernel_for(
+                "mhc_pre",
+                lambda: MHCPreCall(
+                    batch=batch,
+                    n_expand=n_expand,
+                    c_x=c_x,
+                    dtype=x.dtype,
+                    alpha_pre=self.alpha_pre,
+                    alpha_post=self.alpha_post,
+                    alpha_res=self.alpha_res,
+                    sinkhorn_repeat=self.sinkhorn_repeat,
+                    sinkhorn_eps=self.sinkhorn_eps,
+                    device=x.device,
+                ),
+            )
         return kernel(
             phi,
             x,
@@ -143,16 +145,18 @@ class MHCPostFwdOp(Op):
         Returns:
             ``x_out``, as the manifest declares.
         """
-        (batch, c_x), n_expand = x_layer_out.shape, h_post.shape[1]
-        inputs = tuple(t.contiguous() for t in (x_layer_out, h_post, x_res))
-        kernel = self.kernel_for(
-            "mhc_post",
-            lambda: MHCPostCall(
-                batch=batch,
-                n_expand=n_expand,
-                c_x=c_x,
-                dtype=x_layer_out.dtype,
-                device=x_layer_out.device,
-            ),
-        )
+        inputs = x_layer_out.contiguous(), h_post.contiguous(), x_res.contiguous()
+        kernel = self._cached_single_kernel("mhc_post") if type(self) is MHCPostFwdOp else None
+        if kernel is None:
+            (batch, c_x), n_expand = x_layer_out.shape, h_post.shape[1]
+            kernel = self.kernel_for(
+                "mhc_post",
+                lambda: MHCPostCall(
+                    batch=batch,
+                    n_expand=n_expand,
+                    c_x=c_x,
+                    dtype=x_layer_out.dtype,
+                    device=x_layer_out.device,
+                ),
+            )
         return kernel(*inputs)

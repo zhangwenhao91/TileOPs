@@ -777,6 +777,21 @@ class Op(ABC):
             request.resolved = (entries, entry)
         return entry
 
+    def _cached_single_kernel(self, interface: str) -> object | None:
+        """Reuse the first request in a checked plan for a single-kernel forward."""
+        calls = _OPEN_CALLS.__dict__.get("stack")
+        frame = calls[-1] if calls else None
+        if frame is None or frame.op is not self or frame.plan is None or frame.request_index:
+            return None
+        requests = frame.plan.requests
+        if len(requests) != 1 or requests[0].interface != interface:
+            return None
+        resolved = requests[0].resolved
+        if resolved is None or resolved[0] is not self._entries_by_call:
+            return None
+        frame.request_index = 1
+        return resolved[1]
+
     def call_spec(self, interface: str, call: Callable[[], CallSpec]) -> CallSpec:
         """The call spec *call* builds for a request of *interface*, held by the call's plan as
         :meth:`kernel_for` holds it.
