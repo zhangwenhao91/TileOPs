@@ -85,14 +85,14 @@ def project_cube_fused(
     x, phi, partial, squares, partial_read, squares_read, bias, h_post, x_res, x_layer, *,
     batch: int, hidden: int, cores: int,
     repeat: int, eps: float, alpha_pre: float, alpha_post: float, alpha_res: float,
-    simd_reduce: bool = False,
+    simd_reduce: bool = False, chunk: int = 256,
 ):
-    width, chunk, tile = hidden * 4, 256, hidden
+    width, tile = hidden * 4, hidden
     splits = width // chunk
     rows = 16
     half = rows // 2
     cols = 32
-    mad_k = chunk
+    mad_k = 256
     row_tiles = (batch + rows - 1) // rows
     jobs = row_tiles * splits
     x: T.Tensor[(batch, width), T.bfloat16]
@@ -164,9 +164,16 @@ def project_cube_fused(
             T.dual_copy(nz_ub[0:half, 0:chunk], a_l1)
             if step < jobs // cores - 1:
                 T.copy(squares_ub, squares[part, vector_m:vector_m + half, 0:8])
-            T.copy(a_l1, a_l0)
-            T.copy(b_l1, b_l0, transpose=True)
-            T.gemm(a_l0, b_l0, acc, transpose_B=True, clear_accum=True)
+            if chunk == mad_k:
+                T.copy(a_l1, a_l0)
+                T.copy(b_l1, b_l0, transpose=True)
+                T.gemm(a_l0, b_l0, acc, transpose_B=True, clear_accum=True)
+            else:
+                for mad in T.serial(chunk // mad_k):
+                    offset = mad * mad_k
+                    T.copy(a_l1[:, offset:offset + mad_k], a_l0)
+                    T.copy(b_l1[offset:offset + mad_k, :], b_l0, transpose=True)
+                    T.gemm(a_l0, b_l0, acc, transpose_B=True, clear_accum=mad == 0)
             # Move the Cube result to Vector so both workspaces are published by MTE3.
             T.dual_copy(acc, raw_ub, unit_flag_ctrl=0)
             if step < jobs // cores - 1:

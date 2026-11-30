@@ -166,7 +166,10 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
         self._fused = None
         self._run_fused = None
         if n == 4 and (b, c) in _mhc_fused.MANIFEST_SHAPES and call.dtype == torch.bfloat16:
-            splits = c * 4 // 256
+            self._projection_chunk = (
+                512 if (b, c) == (4, 2560) and os.getenv("TILEOPS_MHC_PRE_K512") == "1" else 256
+            )
+            splits = c * 4 // self._projection_chunk
             cores = next(k for k in range(min(splits, 28), 0, -1) if splits % k == 0)
             self._fused_shapes = (splits, b, c)
             self._simd_reduce = os.getenv("TILEOPS_MHC_SIMD_PRE_REDUCE") == "1"
@@ -174,7 +177,7 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
                 batch=b, hidden=c, cores=cores,
                 repeat=call.sinkhorn_repeat, eps=call.sinkhorn_eps, alpha_pre=call.alpha_pre,
                 alpha_post=call.alpha_post, alpha_res=call.alpha_res,
-                simd_reduce=self._simd_reduce,
+                simd_reduce=self._simd_reduce, chunk=self._projection_chunk,
             )
             self._fused = _mhc_fused.export_launcher(kernel, call.device)
             self._allocate_fused = None
