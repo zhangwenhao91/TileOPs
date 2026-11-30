@@ -142,6 +142,18 @@ py::cpp_function bind_pre_allocator(const at::Tensor& sample, int64_t splits,
     }, py::call_guard<py::gil_scoped_release>());
 }
 
+py::cpp_function bind_post_runner(py::object launch, int64_t batch, int64_t hidden) {
+    const std::array<int64_t, 3> shape{batch, 4, hidden};
+    return py::cpp_function([launch = std::move(launch), shape](
+                                const at::Tensor& layer, const at::Tensor& weights,
+                                const at::Tensor& residual) {
+        auto output = residual.new_empty(shape);
+        auto residual_view = residual.view(shape);
+        launch(layer, weights, residual_view, output);
+        return output.view(residual.sizes());
+    });
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
@@ -149,4 +161,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("bind_result_checker", &bind_result_checker);
     module.def("input_keys", &input_keys);
     module.def("bind_pre_allocator", &bind_pre_allocator);
+    module.def("bind_post_runner", &bind_post_runner);
 }
