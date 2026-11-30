@@ -961,6 +961,20 @@ def _observer_source(sig: Signature) -> str:
     names = [f"_i{i}" for i in range(len(sig.inputs))]
     lines = ["def observe(op, inputs, writes, execution, direct):"]
     lines.append("    grad = direct and _grad_enabled()")
+    if (
+        _MHC_NATIVE_OBSERVER and sig.name in ("MHCPreFwdOp", "MHCPostFwdOp")
+        and len(names) == 3 and not sig.ctor_tensors
+        and all(not t.cpu and t.optional is False for t in sig.inputs.values())
+    ):
+        lines.append("    if direct and not writes and not execution:")
+        lines.append(f"        keys = _mhc_input_keys()(inputs, _Tensor, grad, {VECTOR_ACCESS_BYTES})")
+        lines.append("        if keys is not None:")
+        parts = ["*keys"]
+        for index, param in enumerate(sig.params):
+            lines.append(f"            t = getattr(op, {param!r}, None)")
+            lines.append(f"            _p{index} = (type(t), t) if type(t) in _SCALARS else _snapshot(t)")
+            parts.append(f"_p{index}")
+        lines.append(f"            return ({', '.join(parts)},)" if sig.params else "            return keys")
     if names:
         lines.append(f"    {', '.join(names)}{',' if len(names) == 1 else ''} = inputs")
     dispatching = "{t}.is_meta or {t}.is_conj() or {t}.is_neg() or (grad and {t}.requires_grad)"
@@ -1062,7 +1076,8 @@ class _SignaturePlan:
             "observe",
             _observer_source(sig),
             f"{sig.name} observer",
-            {"_SCALARS": _SCALARS, "_snapshot": _snapshot, "_now_device": _now_device},
+            {"_SCALARS": _SCALARS, "_snapshot": _snapshot, "_now_device": _now_device,
+             "_mhc_input_keys": _mhc_input_keys},
         )
         self.constructions, self.checks, self.shapes, self.effects, self.roofs = {}, {}, {}, {}, {}
         # The `validate_inputs` check of each call point's packed offsets; a point with none
@@ -1251,12 +1266,13 @@ class _SignaturePlan:
         return fn
 
 
+_MHC_NATIVE_OBSERVER = os.getenv("TILEOPS_MHC_NATIVE_OBSERVER") == "1"
 _MHC_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_NATIVE_STORAGE_CHECK") == "1"
 _MHC_POST_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_POST_NATIVE_STORAGE_CHECK") == "1"
 
 
 @functools.cache
-def _mhc_storage_checker():
+def _mhc_native_checks():
     from pathlib import Path
 
     from torch.utils.cpp_extension import load
@@ -1267,7 +1283,17 @@ def _mhc_storage_checker():
         extra_cflags=["-O2", "-g0"],
         with_cuda=False,
     )
-    return module.independent_storage
+    return module
+
+
+@functools.cache
+def _mhc_storage_checker():
+    return _mhc_native_checks().independent_storage
+
+
+@functools.cache
+def _mhc_input_keys():
+    return _mhc_native_checks().input_keys
 
 
 class ResultCheck:

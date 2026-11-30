@@ -53,8 +53,39 @@ bool independent_storage(const py::tuple& inputs, const py::tuple& outputs,
     return true;
 }
 
+py::object input_keys(const py::tuple& inputs, const py::type& tensor_type,
+                      bool grad_enabled, std::size_t alignment) {
+    if (inputs.size() != 3 || alignment == 0) {
+        return py::none();
+    }
+    py::tuple keys(3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        py::handle item = inputs[i];
+        if (reinterpret_cast<PyObject*>(Py_TYPE(item.ptr())) != tensor_type.ptr()) {
+            return py::none();
+        }
+        const auto tensor = item.cast<at::Tensor>();
+        if (tensor.device().type() != c10::DeviceType::PrivateUse1 || tensor.layout() != c10::kStrided ||
+            tensor.is_conj() || tensor.is_neg() || (grad_enabled && tensor.requires_grad()) ||
+            !tensor.has_storage() || tensor.unsafeGetTensorImpl()->has_symbolic_sizes_strides()) {
+            return py::none();
+        }
+        const auto rank = tensor.dim();
+        py::tuple shape(rank), strides(rank);
+        for (int64_t dim = 0; dim < rank; ++dim) {
+            shape[dim] = py::int_(tensor.size(dim));
+            strides[dim] = py::int_(tensor.stride(dim));
+        }
+        const auto address = reinterpret_cast<std::uintptr_t>(tensor.const_data_ptr());
+        keys[i] = py::make_tuple(shape, strides, item.attr("dtype"), item.attr("device"),
+                                 address % alignment == 0);
+    }
+    return keys;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("independent_storage", &independent_storage);
+    module.def("input_keys", &input_keys);
 }
