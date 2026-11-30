@@ -40,6 +40,29 @@ def _apply_weights(x_ub, weights_ub, res_ub, layer_ub, tile, weight_stride, weig
 
 
 @T.macro
+def _apply_weights_hoisted(x_ub, weights_ub, res_ub, layer_ub, tile):
+    with T.SimdVF():
+        coefficients = S.alloc_local((20,), T.float32)
+        for i in T.unroll(20, explicit=True):
+            coefficients[i] = S.vld(weights_ub[i], dist="BRC_B32")
+        for chunk in T.serial(tile // 64):
+            col = chunk * 64
+            streams = S.alloc_local((4,), T.float32)
+            for i in T.unroll(4, explicit=True):
+                streams[i] = S.vcvt(S.vld(x_ub[i, col], dist="UNPK_B16"), T.float32, part=0)
+            acc = S.alloc_local((1,), T.float32)
+            acc[0] = S.vmul(streams[0], coefficients[0])
+            for i in T.unroll(1, 4, explicit=True):
+                S.vmula(acc[0], streams[i], coefficients[i])
+            S.vsts(layer_ub[col], S.vcvt(acc[0], T.bfloat16), dist="PK_B32")
+            for row in T.unroll(4, explicit=True):
+                acc[0] = S.vmul(streams[0], coefficients[(row + 1) * 4])
+                for i in T.unroll(1, 4, explicit=True):
+                    S.vmula(acc[0], streams[i], coefficients[(row + 1) * 4 + i])
+                S.vsts(res_ub[row, col], S.vcvt(acc[0], T.bfloat16), dist="PK_B32")
+
+
+@T.macro
 def _normalize_token(
     logits, logit_offset, square_sum, bias_ub, weights_ub, weight_offset, post_ub, post_offset,
     width, repeat, eps, alpha_pre, alpha_post, alpha_res,
@@ -86,7 +109,7 @@ def project_cube_fused(
     batch: int, hidden: int, cores: int,
     repeat: int, eps: float, alpha_pre: float, alpha_post: float, alpha_res: float,
     simd_reduce: bool = False, chunk: int = 256, skip_padding: bool = False,
-    valid_row_stores: bool = False,
+    valid_row_stores: bool = False, hoist_weights: bool = False,
 ):
     width, tile = hidden * 4, hidden
     splits = width // chunk
@@ -254,7 +277,10 @@ def project_cube_fused(
                 for column_tile in T.serial(hidden // tile):
                     start = column_tile * tile
                     T.copy(streams[token, 0, start], streams_ub)
-                    _apply_weights(streams_ub, weights_ub, res_ub, layer_ub, tile, 4)
+                    if hoist_weights:
+                        _apply_weights_hoisted(streams_ub, weights_ub, res_ub, layer_ub, tile)
+                    else:
+                        _apply_weights(streams_ub, weights_ub, res_ub, layer_ub, tile, 4)
                     T.copy(res_ub, x_res[token, 0, start])
                     T.copy(layer_ub, x_layer[token, start])
                 T.copy(post_ub[0:4], h_post[token, 0])
