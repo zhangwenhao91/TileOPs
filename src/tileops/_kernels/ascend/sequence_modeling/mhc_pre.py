@@ -151,6 +151,7 @@ def _apply(batch, n, channels, dtype):
 
 class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
     devices = frozenset({"npu"})
+    _bound_eager_leaf = True
 
     @classmethod
     def entry_for(cls, call: MHCPreCall) -> Entry:

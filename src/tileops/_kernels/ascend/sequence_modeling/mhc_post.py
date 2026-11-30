@@ -56,6 +56,7 @@ def _build(batch: int, streams: int, channels: int, dtype: str):
 
 class AscendMHCPostKernel(Kernel, MHCPostFwdInterface):
     devices = frozenset({"npu"})
+    _bound_eager_leaf = True
 
     @classmethod
     def entry_for(cls, call: MHCPostCall) -> Entry:

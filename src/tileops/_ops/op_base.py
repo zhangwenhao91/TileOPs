@@ -1016,6 +1016,30 @@ class Op(ABC):
             plans[key] = plan
         return plan
 
+    def _try_bound_eager(self, plan: _Plan, inputs: tuple) -> object | None:
+        """Run an opt-in leaf kernel from a warm plain-eager plan."""
+        if (
+            plan.empty or plan.copied or plan.offsets is not None or not plan.positional
+            or self._target_builder is not None or _OPEN_CALLS.__dict__.get("stack")
+            or len(plan.requests) != 1
+        ):
+            return None
+        request = plan.requests[0]
+        runner = type(self).__dict__.get("_bound_eager_runner")
+        if runner is None or request.resolved is None:
+            return None
+        entries, kernel = request.resolved
+        if (
+            entries is not self._entries_by_call
+            or not type(kernel).__dict__.get("_bound_eager_leaf", False)
+            or kernel._fused is None
+        ):
+            return None
+        result = runner(self, kernel, inputs)
+        plan.result_check(result, inputs, {}, self)
+        self._commit(plan, inputs, (), ())
+        return result
+
     def _execute(
         self,
         inputs: "tuple[torch.Tensor | None, ...]",

@@ -1267,6 +1267,7 @@ class _SignaturePlan:
 
 
 _MHC_NATIVE_OBSERVER = os.getenv("TILEOPS_MHC_NATIVE_OBSERVER") == "1"
+_MHC_BOUND_EAGER = os.getenv("TILEOPS_MHC_BOUND_EAGER") == "1"
 _MHC_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_NATIVE_STORAGE_CHECK") == "1"
 _MHC_POST_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_POST_NATIVE_STORAGE_CHECK") == "1"
 
@@ -1788,6 +1789,15 @@ class _CompileBoundary:
         )
         if key is not None:
             plan = op._plans.get(key)
+            if (
+                _MHC_BOUND_EAGER and plan is not None and not writes and not execution
+                and self.plan.sig.name in ("MHCPreFwdOp", "MHCPostFwdOp")
+                and not plan.effect[0] and not self.branches[plan.effect][4]
+            ):
+                with torch._C._AutoDispatchBelowADInplaceOrView():
+                    result = op._try_bound_eager(plan, inputs)
+                if result is not None:
+                    return result
             effect = plan.effect if plan is not None else self._effect(op, inputs, writes)
             written = effect[0]
             mutated = self.branches[effect][4]

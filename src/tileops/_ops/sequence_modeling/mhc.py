@@ -60,6 +60,13 @@ class MHCPreFwdOp(Op):
         self.sinkhorn_eps = sinkhorn_eps
         super().__init__(target=target)
 
+    def _bound_eager_runner(self, kernel, inputs):
+        phi, x, bias = inputs
+        return kernel(
+            phi.contiguous(), x.contiguous(), bias.contiguous(),
+            self.alpha_pre, self.alpha_post, self.alpha_res, self.sinkhorn_repeat, self.sinkhorn_eps,
+        )
+
     def forward(self, phi: torch.Tensor, x: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         """Run the op on the inputs the manifest declares.
 
@@ -131,6 +138,10 @@ class MHCPostFwdOp(Op):
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
         super().__init__(target=target)
+
+    def _bound_eager_runner(self, kernel, inputs):
+        layer, weights, residual = inputs
+        return kernel(layer.contiguous(), weights.contiguous(), residual.contiguous())
 
     def forward(
         self, x_layer_out: torch.Tensor, h_post: torch.Tensor, x_res: torch.Tensor
