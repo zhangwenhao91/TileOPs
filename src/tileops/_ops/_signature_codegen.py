@@ -977,6 +977,17 @@ def _observer_source(sig: Signature) -> str:
         )
         lines.append("    else:")
         lines.append("        return None")
+    placing = [n for n, t in zip(names, sig.inputs.values(), strict=True) if not t.cpu]
+    unplaced = " and ".join(f"{n} is None" for n in placing) or "True"
+    if placing and not sig.ctor_tensors:
+        # A placed call without writes or execution args has a fixed key layout.
+        lines.append(f"    if not writes and not execution and not ({unplaced}):")
+        parts = [f"_k{n}" for n in names]
+        for index, param in enumerate(sig.params):
+            lines.append(f"        t = getattr(op, {param!r}, None)")
+            lines.append(f"        _p{index} = (type(t), t) if type(t) in _SCALARS else _snapshot(t)")
+            parts.append(f"_p{index}")
+        lines.append(f"        return ({', '.join(parts)},)")
     lines.append(f"    key = [{''.join(f'_k{n}, ' for n in names)}]")
     lines.append("    for t in writes.values():")
     lines.append(
@@ -1007,8 +1018,6 @@ def _observer_source(sig: Signature) -> str:
     lines.append("        except TypeError:")
     lines.append("            return None")
     lines.append("        key.append(arguments)")
-    placing = [n for n, t in zip(names, sig.inputs.values(), strict=True) if not t.cpu]
-    unplaced = " and ".join(f"{n} is None" for n in placing) or "True"
     lines.append(f"    if {unplaced}:")
     lines.append("        key.append(_now_device())")
     lines.append("    return tuple(key)")
