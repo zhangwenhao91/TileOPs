@@ -173,6 +173,7 @@ class AscendMHCPreKernel(Kernel, MHCPreFwdInterface):
                 batch=b, hidden=c, cores=cores,
                 repeat=call.sinkhorn_repeat, eps=call.sinkhorn_eps, alpha_pre=call.alpha_pre,
                 alpha_post=call.alpha_post, alpha_res=call.alpha_res,
+                simd_reduce=os.getenv("TILEOPS_MHC_SIMD_PRE_REDUCE") == "1",
             )
             self._fused = _mhc_fused.export_launcher(kernel, call.device)
             self._allocate_fused = None

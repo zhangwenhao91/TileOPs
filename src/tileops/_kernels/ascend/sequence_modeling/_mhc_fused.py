@@ -85,6 +85,7 @@ def project_cube_fused(
     x, phi, partial, squares, partial_read, squares_read, bias, h_post, x_res, x_layer, *,
     batch: int, hidden: int, cores: int,
     repeat: int, eps: float, alpha_pre: float, alpha_post: float, alpha_res: float,
+    simd_reduce: bool = False,
 ):
     width, chunk, tile = hidden * 4, 256, hidden
     splits = width // chunk
@@ -120,7 +121,7 @@ def project_cube_fused(
 
         T.import_source("#define MHC_SYNC(...) ({ __VA_ARGS__; 0; })\n")
         raw_ub = T.alloc_shared((half, cols), T.float32)
-        partial_ub = T.alloc_shared((splits, cols), T.float32)
+        partial_ub = T.alloc_shared((splits + int(simd_reduce), cols), T.float32)
         split_squares_ub = T.alloc_shared((splits, 8), T.float32)
         bias_ub = T.alloc_shared((24,), T.float32)
         totals = T.alloc_shared((32,), T.float32)
@@ -192,18 +193,38 @@ def project_cube_fused(
                 T.copy(bias, bias_ub[0:24])
             for step in T.serial(coefficient_jobs):
                 token = first + step * cores * 2
-                T.copy(partial_read[0:splits, token, 0:cols], partial_ub)
+                if simd_reduce:
+                    T.copy(partial_read[0:splits, token, 0:cols], partial_ub[0:splits, 0:cols])
+                else:
+                    T.copy(partial_read[0:splits, token, 0:cols], partial_ub)
                 T.copy(squares_read[0:splits, token, 0:8], split_squares_ub)
-                with T.SimtVF(threads=32):
-                    for q in T.Parallel(32):
-                        value = T.alloc_var(T.float32, init=0.0)
-                        if q == 24:
-                            for split in T.serial(splits):
-                                value += split_squares_ub[split, 0]
-                        else:
-                            for split in T.serial(splits):
-                                value += partial_ub[split, q]
-                        totals[q] = value
+                if simd_reduce:
+                    with T.SimdVF():
+                        channels = S.pset(32, "PAT_VL32")
+                        first = S.pset(32, "PAT_VL1")
+                        projection_sum = S.alloc_local((1,), T.float32)
+                        square_sum = S.alloc_local((1,), T.float32)
+                        projection_sum[0] = S.vdup(T.float32(0), T.float32, channels)
+                        square_sum[0] = S.vdup(T.float32(0), T.float32, first)
+                        for split in T.serial(splits):
+                            projection_sum[0] = S.vadd(
+                                projection_sum[0], S.vld(partial_ub[split, 0]), channels
+                            )
+                            sq = S.vld(split_squares_ub[split, 0], dist="BRC_B32")
+                            square_sum[0] = S.vadd(square_sum[0], sq, first)
+                        S.vsts(totals[0], projection_sum[0], channels)
+                        S.vsts(totals[24], square_sum[0], first)
+                else:
+                    with T.SimtVF(threads=32):
+                        for q in T.Parallel(32):
+                            value = T.alloc_var(T.float32, init=0.0)
+                            if q == 24:
+                                for split in T.serial(splits):
+                                    value += split_squares_ub[split, 0]
+                            else:
+                                for split in T.serial(splits):
+                                    value += partial_ub[split, q]
+                            totals[q] = value
                 with T.SimtVF(threads=32):
                     for lane in T.Parallel(1):
                         _normalize_token(
