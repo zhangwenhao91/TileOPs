@@ -2,10 +2,14 @@
 #include <ATen/ops/empty.h>
 #include <torch/csrc/utils/pybind.h>
 
+#include <pybind11/stl.h>
+
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <tuple>
+#include <vector>
 
 namespace py = pybind11;
 
@@ -17,8 +21,16 @@ struct Extent {
     std::uintptr_t end{};
 };
 
-bool independent_storage(const py::tuple& inputs, const py::tuple& outputs,
-                         const py::type& tensor_type) {
+struct OutputSpec {
+    std::vector<int64_t> shape;
+    at::ScalarType dtype;
+    bool contiguous;
+};
+
+bool check_storage(const py::tuple& inputs, const py::tuple& outputs,
+                   const py::type& tensor_type,
+                   const std::vector<OutputSpec>* specs = nullptr,
+                   const std::optional<c10::Device>& expected_device = std::nullopt) {
     const auto output_count = outputs.size();
     if (inputs.size() != 3 || (output_count != 1 && output_count != 3)) {
         return false;
@@ -33,6 +45,15 @@ bool independent_storage(const py::tuple& inputs, const py::tuple& outputs,
         if (tensor.layout() != c10::kStrided || tensor.is_meta() ||
             tensor.numel() == 0 || !tensor.has_storage()) {
             return false;
+        }
+        if (i >= 3 && specs != nullptr) {
+            const auto& spec = (*specs)[i - 3];
+            if (tensor.unsafeGetTensorImpl()->has_symbolic_sizes_strides() ||
+                tensor.sizes() != at::IntArrayRef(spec.shape) || tensor.scalar_type() != spec.dtype ||
+                (expected_device && tensor.device() != *expected_device) ||
+                (spec.contiguous && !tensor.is_contiguous())) {
+                return false;
+            }
         }
         const auto storage = tensor.storage();
         const auto start = reinterpret_cast<std::uintptr_t>(storage.data_ptr().get());
@@ -53,6 +74,28 @@ bool independent_storage(const py::tuple& inputs, const py::tuple& outputs,
         extents[i] = {device, start, end};
     }
     return true;
+}
+
+bool independent_storage(const py::tuple& inputs, const py::tuple& outputs,
+                         const py::type& tensor_type) {
+    return check_storage(inputs, outputs, tensor_type);
+}
+
+py::cpp_function bind_result_checker(const py::tuple& slots, const py::object& device,
+                                     const py::type& tensor_type) {
+    std::vector<OutputSpec> specs;
+    for (const auto item : slots) {
+        const auto slot = item.cast<py::tuple>();
+        specs.push_back({slot[0].cast<std::vector<int64_t>>(), slot[1].cast<at::ScalarType>(),
+                         slot[2].cast<bool>()});
+    }
+    const auto expected_device =
+        device.is_none() ? std::nullopt : std::optional{device.cast<c10::Device>()};
+    return py::cpp_function([specs = std::move(specs), expected_device, tensor_type](
+                                const py::tuple& inputs, const py::tuple& outputs) {
+        return outputs.size() == specs.size() &&
+               check_storage(inputs, outputs, tensor_type, &specs, expected_device);
+    });
 }
 
 py::object input_keys(const py::tuple& inputs, const py::type& tensor_type,
@@ -103,6 +146,7 @@ py::cpp_function bind_pre_allocator(const at::Tensor& sample, int64_t splits,
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("independent_storage", &independent_storage);
+    module.def("bind_result_checker", &bind_result_checker);
     module.def("input_keys", &input_keys);
     module.def("bind_pre_allocator", &bind_pre_allocator);
 }

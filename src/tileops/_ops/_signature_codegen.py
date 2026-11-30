@@ -1266,6 +1266,7 @@ class _SignaturePlan:
         return fn
 
 
+_MHC_NATIVE_RESULT_CHECK = os.getenv("TILEOPS_MHC_NATIVE_RESULT_CHECK") == "1"
 _MHC_NATIVE_OBSERVER = os.getenv("TILEOPS_MHC_NATIVE_OBSERVER") == "1"
 _MHC_BOUND_EAGER = os.getenv("TILEOPS_MHC_BOUND_EAGER") == "1"
 _MHC_NATIVE_STORAGE_CHECK = os.getenv("TILEOPS_MHC_NATIVE_STORAGE_CHECK") == "1"
@@ -1309,7 +1310,7 @@ class ResultCheck:
     # What one output slot must hold.
     _ABSENT, _OUT, _ALIAS, _FRESH = 0, 1, 2, 3
 
-    __slots__ = ("name", "slots", "multiple", "device", "held", "single", "fresh_tuple")
+    __slots__ = ("name", "slots", "multiple", "device", "held", "single", "fresh_tuple", "native_check")
 
     def __init__(self, sig: Signature, call: SignatureCall):
         """Settle the slots of *sig*'s outputs at the effect branch *call* took."""
@@ -1342,6 +1343,16 @@ class ResultCheck:
             else ()
         )
 
+        self.native_check = None
+        if _MHC_NATIVE_RESULT_CHECK and self.device is not None and self.device.type == "npu":
+            specs = ()
+            if self.name == "MHCPreFwdOp" and self.fresh_tuple:
+                specs = self.fresh_tuple
+            elif self.name == "MHCPostFwdOp" and self.single is not None:
+                specs = (self.single[1:],)
+            if specs and not torch.compiler.is_compiling():
+                self.native_check = _mhc_native_checks().bind_result_checker(specs, self.device, torch.Tensor)
+
     def __call__(self, result, inputs: tuple, writes: dict, op) -> None:
         """Check *result*, what the implementation returned for *inputs* in signature order
         and *writes*, the caller's buffers by name; *op* holds the construction-time tensors.
@@ -1353,6 +1364,10 @@ class ResultCheck:
             CheckError: A slot holds anything other than what the call predicts for it.
             RuntimeError: A fresh output aliases an input or another output.
         """
+        if self.native_check is not None and not writes and not torch.compiler.is_compiling():
+            outputs = result if self.multiple else (result,)
+            if type(outputs) is tuple and self.native_check(inputs, outputs):
+                return
         single = self.single
         if single is not None and not writes and type(result) is torch.Tensor:
             slot, shape, dtype, contiguous = single
